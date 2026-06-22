@@ -1,0 +1,15 @@
+{
+  "src": [
+    "pages/MainPage",
+    "pages/LoginPage",
+    "pages/RegisterPage",
+    "pages/StudyPage",
+    "pages/BadgesPage",
+    "pages/ProPage",
+    "pages/FamilyPage",
+    "pages/ShopPage",
+    "pages/ActivatePage",
+    "pages/ForgotPasswordPage",
+    "pages/WebPage"
+  ]
+}

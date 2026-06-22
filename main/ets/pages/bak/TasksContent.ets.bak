@@ -1,0 +1,1428 @@
+// TasksContent.ets
+// 任务页面内容组件，供 MainPage 调用
+
+import { router, promptAction } from '@kit.ArkUI';
+import { http } from '@kit.NetworkKit';
+import { preferences } from '@kit.ArkData';
+import { getHomeGradient, SHADOW } from '../common/AppStyles';
+import { currentTheme, getTextOnBg } from '../common/AppTheme';
+import { badgeChecker } from '../common/BadgeChecker';
+import { BASE_URL } from '../common/Constants';
+import { NumberStepper } from '../components/NumberStepper';
+import { CalendarModal } from '../components/CalendarModal';
+import { ConfettiOverlay } from '../components/ConfettiOverlay';
+import { systemShare } from '@kit.ShareKit';
+import { uniformTypeDescriptor as utd } from '@kit.ArkData';
+import { fileUri, fileIo } from '@kit.CoreFileKit';
+import { common } from '@kit.AbilityKit';
+
+
+interface TaskViewData {
+  id: number;
+  name: string;
+  time: number;
+  subject: string;
+}
+
+interface SubjectData {
+  name: string;
+  count: number;
+  color: string;
+  iconFile: string;
+}
+
+interface SubjectPreset {
+  name: string;
+  icon: string;
+}
+
+interface TaskItem {
+  id: number;
+  subject: string;
+  taskName: string;
+  targetMinutes: number;
+  completed: boolean;
+  started: boolean;
+  dayType: string;
+}
+
+@Component
+export struct TasksContent {
+  @State allSubjects: SubjectData[] = [];
+  @State allTasks: TaskItem[] = [];
+  @State isLoading: boolean = true;
+  @State subjectList: string[] = [];
+  @State currentSubject: string = '全部';
+  @State uncompletedTasks: Record<string, Array<TaskViewData>> = {};
+  @State completedTasks: Record<string, Array<TaskViewData>> = {};
+  @State failedTasks: Record<string, Array<TaskViewData>> = {};
+  @State totalTaskCount: number = 0;
+  @State totalMinutes: number = 0;
+  @State totalCompletedCount: number = 0;
+  @State showAddSubjectDialog: boolean = false;
+  @State showAddTaskDialog: boolean = false;
+  @State showSubjectInput: boolean = false;
+  @State addSubject: string = '';
+  @State addTaskName: string = '';
+  @State addMinutes: number = 20;
+  @State addDayType: string = '';
+  @State currentDayType: string = 'all';
+  @State showModePicker: boolean = false;
+  @State modeLocked: boolean = false;
+  @State studyMode: string = '';
+  @State showEditSubjectModal: boolean = false;
+  @State editSubjectOriginalName: string = '';
+  @State editSubjectNewName: string = '';
+  @State showEditTaskModal: boolean = false;
+  @State editTaskId: number = 0;
+  @State editTaskName: string = '';
+  @State editTaskMinutes: number = 0;
+  @State showCalendarModal: boolean = false;
+  @State showConfetti: boolean = false;
+  @State showSubjectManagePanel: boolean = false;
+  @State private dragStartIndex: number = -1;
+  @State private dragOverIndex: number = -1;
+  @State showProAdModal: boolean = false;
+  @State noRemindToday: boolean = false;
+  @State showReportShareModal: boolean = false;
+  private reportShownToday: boolean = false;
+  @State reportImagePath: string = '';
+  private reportFilePath: string = '';
+
+  private presetSubjects: SubjectPreset[] = [
+    { name: '语文', icon: 'chinese.png' },
+    { name: '数学', icon: 'math.png' },
+    { name: '英语', icon: 'english.png' },
+    { name: '物理', icon: 'physics.png' },
+    { name: '化学', icon: 'chemistry.png' },
+    { name: '生物', icon: 'biology.png' },
+    { name: '地理', icon: 'geography.png' },
+    { name: '历史', icon: 'history.png' },
+    { name: '道法', icon: 'politics.png' },
+    { name: '科学', icon: 'science.png' },
+    { name: '编程', icon: 'computer.png' },
+    { name: '美术', icon: 'art.png' },
+    { name: '音乐', icon: 'music.png' },
+    { name: '体育', icon: 'pe.png' },
+    { name: '考试', icon: 'exam.png' },
+    { name: '练字', icon: 'write.png' },
+    { name: '自定义', icon: 'default.png' },
+  ];
+
+  // ==================== 生命周期 ====================
+  async aboutToAppear(): Promise<void> {
+    await this.checkStudyMode();
+  }
+
+  // ==================== 工具方法 ====================
+  async getUserId(): Promise<string> {
+    try {
+      let prefs = await preferences.getPreferences(getContext(), 'user_info');
+      return await prefs.get('user_id', '') as string;
+    } catch (err) {
+      console.error('[Tasks] getUserId error:', JSON.stringify(err));
+      return '';
+    }
+  }
+
+  async getToken(): Promise<string> {
+    try {
+      let prefs = await preferences.getPreferences(getContext(), 'user_info');
+      return await prefs.get('token', '') as string;
+    } catch (err) {
+      console.error('[Tasks] getToken error:', JSON.stringify(err));
+      return '';
+    }
+  }
+
+  getFormattedTotalMinutes(): string {
+    const hours: number = Math.floor(this.totalMinutes / 60);
+    const mins: number = this.totalMinutes % 60;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    return `${mins}m`;
+  }
+
+  getCompletedCount(): number {
+    const tasks = this.completedTasks[this.currentSubject];
+    return tasks ? tasks.length : 0;
+  }
+
+  getFailedCount(): number {
+    const tasks = this.failedTasks[this.currentSubject];
+    return tasks ? tasks.length : 0;
+  }
+
+  getSubjectIcon(subjectName: string): string {
+    const iconMap: Record<string, string> = {
+      '语文': 'chinese.png', '数学': 'math.png', '英语': 'english.png',
+      '物理': 'physics.png', '化学': 'chemistry.png', '生物': 'biology.png',
+      '地理': 'geography.png', '历史': 'history.png', '道法': 'politics.png',
+      '科学': 'science.png', '编程': 'computer.png', '美术': 'art.png',
+      '音乐': 'music.png', '体育': 'pe.png', '考试': 'exam.png', '练字': 'write.png',
+    };
+    return iconMap[subjectName] || 'default.png';
+  }
+
+  // ==================== 辅助：静默刷新任务 ====================
+  async refreshTasksOnly(): Promise<void> {
+    try {
+      let token = await this.getToken();
+      let httpRequest = http.createHttp();
+      let res = await httpRequest.request(BASE_URL + '/api/tasks', {
+        method: http.RequestMethod.GET,
+        header: { 'Authorization': 'Bearer ' + token }
+      });
+      let r: Record<string, Object> = JSON.parse(res.result as string) as Record<string, Object>;
+      httpRequest.destroy();
+      if (r.code === 200) {
+        let d = r.data as Record<string, Object>;
+        this.allSubjects = d.all_subjects as SubjectData[];
+        this.allTasks = d.all_tasks as TaskItem[];
+        await this.applyLocalSubjectOrder();
+        this.filterTasksByDayType();
+      }
+    } catch (err) {
+      console.error('[Tasks] refreshTasksOnly error:', JSON.stringify(err));
+    }
+  }
+
+  // ==================== 模式选择 ====================
+  async isDualModeEnabled(): Promise<boolean> {
+    try {
+      const token = await this.getToken();
+      const httpRequest = http.createHttp();
+      const res = await httpRequest.request(BASE_URL + '/api/profile', {
+        method: http.RequestMethod.GET,
+        header: { 'Authorization': 'Bearer ' + token }
+      });
+      const result: Record<string, Object> = JSON.parse(res.result as string) as Record<string, Object>;
+      httpRequest.destroy();
+      if (result.code === 200 && result.data) {
+        return (result.data as Record<string, Object>).dual_mode_enabled as boolean || false;
+      }
+    } catch (e) {
+      console.error('[Tasks] isDualModeEnabled error:', JSON.stringify(e));
+    }
+    return false;
+  }
+
+  async checkStudyMode(): Promise<void> {
+    const dualEnabled = await this.isDualModeEnabled();
+    if (!dualEnabled) {
+      this.studyMode = 'daily';
+      this.currentDayType = 'daily';
+      this.addDayType = 'daily';
+      this.loadData();
+      return;
+    }
+
+    const now = new Date();
+    const today = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}-${now.getDate().toString().padStart(2, '0')}`;
+    const userId = await this.getUserId();
+
+    try {
+      const prefs = await preferences.getPreferences(getContext(), 'study_mode_' + userId);
+      const savedDate = await prefs.get('date', '') as string;
+      const savedMode = await prefs.get('mode', '') as string;
+
+      if (savedDate === today && savedMode) {
+        this.studyMode = savedMode;
+        this.currentDayType = savedMode;
+        this.addDayType = savedMode;
+        this.modeLocked = true;
+        this.loadData();
+      } else {
+        this.showModePicker = true;
+      }
+    } catch (e) {
+      console.error('[Tasks] checkStudyMode error:', JSON.stringify(e));
+      this.showModePicker = true;
+    }
+  }
+
+  async setStudyMode(mode: string): Promise<void> {
+    const now = new Date();
+    const today = `${now.getFullYear()}-${(now.getMonth() + 1).toString().padStart(2, '0')}-${now.getDate().toString().padStart(2, '0')}`;
+    const userId = await this.getUserId();
+
+    try {
+      const prefs = await preferences.getPreferences(getContext(), 'study_mode_' + userId);
+      await prefs.put('date', today);
+      await prefs.put('mode', mode);
+      await prefs.flush();
+    } catch (e) {
+      console.error('[Tasks] setStudyMode error:', JSON.stringify(e));
+    }
+
+    this.studyMode = mode;
+    this.currentDayType = mode;
+    this.addDayType = mode;
+    this.modeLocked = true;
+    this.showModePicker = false;
+    this.loadData();
+  }
+
+  // ==================== 数据加载 ====================
+  async loadData(): Promise<void> {
+    this.isLoading = true;
+    this.showConfetti = false;
+    this.reportShownToday = false;
+    try {
+      let token: string = await this.getToken();
+      let httpRequest = http.createHttp();
+      let response = await httpRequest.request(BASE_URL + '/api/tasks', {
+        method: http.RequestMethod.GET,
+        header: { 'Authorization': 'Bearer ' + token }
+      });
+      let result: Record<string, Object> = JSON.parse(response.result as string) as Record<string, Object>;
+      if (result.code === 200) {
+        let data: Record<string, Object> = result.data as Record<string, Object>;
+        this.allSubjects = data.all_subjects as SubjectData[];
+        this.allTasks = data.all_tasks as TaskItem[];
+        await this.applyLocalSubjectOrder();
+        this.filterTasksByDayType();
+      }
+      httpRequest.destroy();
+    } catch (err) {
+      console.error('[Tasks] loadData error:', JSON.stringify(err));
+    } finally {
+      this.isLoading = false;
+    }
+  }
+
+  async applyLocalSubjectOrder(): Promise<void> {
+    try {
+      const userId = await this.getUserId();
+      let localPrefs = await preferences.getPreferences(getContext(), 'subject_order_' + userId);
+      let localOrderStr = await localPrefs.get('order', '') as string;
+      if (localOrderStr) {
+        let localOrder: string[] = JSON.parse(localOrderStr);
+        let sorted: SubjectData[] = [];
+        for (let name of localOrder) {
+          let found = this.allSubjects.find(s => s.name === name);
+          if (found) sorted.push(found);
+        }
+        for (let s of this.allSubjects) {
+          if (!sorted.find(x => x.name === s.name)) sorted.push(s);
+        }
+        this.allSubjects = sorted;
+      }
+    } catch (e) {
+      console.error('[Tasks] applyLocalSubjectOrder error:', JSON.stringify(e));
+    }
+  }
+
+  filterTasksByDayType(): void {
+    let filtered: TaskItem[];
+    if (this.currentDayType === 'all') {
+      filtered = this.allTasks;
+    } else {
+      filtered = this.allTasks.filter(t => t.dayType === this.currentDayType);
+    }
+
+    // 当前模式有任务的科目
+    const activeSubjects = new Set<string>();
+    filtered.forEach((t: TaskItem) => activeSubjects.add(t.subject));
+
+    let list: string[] = ['全部'];
+    for (let s of this.allSubjects) {
+      if (this.currentDayType === 'all' || activeSubjects.has(s.name)) {
+        list.push(s.name);
+      }
+    }
+    this.subjectList = list;
+
+    if (this.currentSubject !== '全部' && !list.includes(this.currentSubject)) {
+      this.currentSubject = '全部';
+    }
+
+    const cachedAll = this.allTasks;
+    this.allTasks = filtered;
+    this.processTasks();
+    this.allTasks = cachedAll;
+  }
+
+  processTasks(): void {
+    const uncompleted: Record<string, Array<TaskViewData>> = {};
+    const completed: Record<string, Array<TaskViewData>> = {};
+    const failed: Record<string, Array<TaskViewData>> = {};
+    let totalCount: number = 0;
+    let totalMins: number = 0;
+    let completedCount: number = 0;
+
+    uncompleted['全部'] = [];
+    completed['全部'] = [];
+    failed['全部'] = [];
+    for (let i = 1; i < this.subjectList.length; i++) {
+      const subjName = this.subjectList[i];
+      uncompleted[subjName] = [];
+      completed[subjName] = [];
+      failed[subjName] = [];
+    }
+
+    this.allTasks.forEach((task: TaskItem) => {
+      const taskData: TaskViewData = {
+        id: task.id, name: task.taskName, time: task.targetMinutes, subject: task.subject
+      };
+      totalCount++;
+      totalMins += task.targetMinutes;
+
+      if (task.completed) {
+        completedCount++;
+        completed['全部'].push(taskData);
+        if (completed[task.subject]) completed[task.subject].push(taskData);
+      } else if (task.started) {
+        failed['全部'].push(taskData);
+        if (failed[task.subject]) failed[task.subject].push(taskData);
+      } else {
+        uncompleted['全部'].push(taskData);
+        if (uncompleted[task.subject]) uncompleted[task.subject].push(taskData);
+      }
+    });
+
+    this.uncompletedTasks = uncompleted;
+    this.completedTasks = completed;
+    this.failedTasks = failed;
+    this.totalTaskCount = totalCount;
+    this.totalMinutes = totalMins;
+    this.totalCompletedCount = completedCount;
+
+    if (this.totalTaskCount > 0 && this.totalCompletedCount === this.totalTaskCount) {
+      this.showConfetti = true;
+      if (!this.reportShownToday) {
+        this.reportShownToday = true;
+        this.showReportShareModal = true;
+        this.generateAndPrepareReport();
+      }
+    }
+  }
+
+  // ==================== 科目管理辅助 ====================
+  async saveLocalSubjectOrder(): Promise<void> {
+    try {
+      const userId = await this.getUserId();
+      const order = this.allSubjects.map(s => s.name);
+      let localPrefs = await preferences.getPreferences(getContext(), 'subject_order_' + userId);
+      await localPrefs.put('order', JSON.stringify(order));
+      await localPrefs.flush();
+    } catch (e) {
+      console.error('[Tasks] saveLocalSubjectOrder error:', JSON.stringify(e));
+    }
+  }
+
+  async syncSubjectOrderToServer(): Promise<void> {
+    try {
+      const token = await this.getToken();
+      if (!token) return;
+      const order = this.allSubjects.map(s => s.name);
+      const httpRequest = http.createHttp();
+      await httpRequest.request(BASE_URL + '/api/update-subject-order', {
+        method: http.RequestMethod.POST,
+        header: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+        extraData: JSON.stringify({ order: order })
+      });
+      httpRequest.destroy();
+    } catch (e) {
+      console.error('[Tasks] syncSubjectOrderToServer error:', JSON.stringify(e));
+    }
+  }
+
+  handleSubjectDrop(targetIndex: number): void {
+    if (this.dragStartIndex === -1) return;
+    if (this.dragStartIndex === targetIndex) {
+      this.dragStartIndex = -1;
+      this.dragOverIndex = -1;
+      return;
+    }
+    let newArr: SubjectData[] = [...this.allSubjects];
+    let moved: SubjectData = newArr.splice(this.dragStartIndex, 1)[0];
+    newArr.splice(targetIndex, 0, moved);
+    this.allSubjects = newArr;
+    this.dragStartIndex = -1;
+    this.dragOverIndex = -1;
+  }
+
+  /** 当前模式下是否有对应任务 */
+  hasTaskInCurrentMode(subjectName: string): boolean {
+    if (this.currentDayType === 'all') return true;
+    return this.allTasks.some(t => t.subject === subjectName && t.dayType === this.currentDayType);
+  }
+
+  // ==================== 科目 CRUD ====================
+  showAddSubjectModal(): void {
+    this.addSubject = '';
+    this.showSubjectInput = false;
+    this.showAddSubjectDialog = true;
+  }
+
+  async submitAddSubject(): Promise<void> {
+    let subject = this.addSubject.trim();
+    if (!subject) {
+      AlertDialog.show({ message: '请输入科目名称' });
+      return;
+    }
+    this.showAddSubjectDialog = false;
+    this.showSubjectInput = false;
+    this.addSubject = '';
+
+    // 加入 allSubjects
+    if (!this.allSubjects.find(s => s.name === subject)) {
+      const colors = ['#5B9BD5', '#6FA77A', '#E8A44C', '#9B59B6', '#E07B6E', '#4DA6FF'];
+      const color = colors[Math.floor(Math.random() * colors.length)];
+      this.allSubjects = [...this.allSubjects, {
+        name: subject, count: 0, color: color,
+        iconFile: this.getSubjectIcon(subject).replace('.png', '')
+      }];
+    }
+
+    // 新科目立即加入导航栏
+    let list: string[] = [...this.subjectList];
+    if (!list.includes(subject)) list.push(subject);
+    this.subjectList = list;
+    this.currentSubject = subject;
+
+    // 异步请求后端
+    try {
+      let token = await this.getToken();
+      let httpRequest = http.createHttp();
+      await httpRequest.request(BASE_URL + '/api/subject/add', {
+        method: http.RequestMethod.POST,
+        header: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Authorization': 'Bearer ' + token
+        },
+        extraData: 'subject=' + encodeURIComponent(subject)
+      });
+      httpRequest.destroy();
+    } catch (err) {
+      console.error('[Tasks] addSubject error:', JSON.stringify(err));
+    }
+  }
+
+  async submitEditSubject(): Promise<void> {
+    if (!this.editSubjectNewName.trim()) {
+      AlertDialog.show({ message: '科目名称不能为空' });
+      return;
+    }
+    try {
+      let token: string = await this.getToken();
+      let body: string = `new_name=${encodeURIComponent(this.editSubjectNewName.trim())}`;
+      let httpRequest = http.createHttp();
+      let response = await httpRequest.request(
+        BASE_URL + '/api/subject/' + encodeURIComponent(this.editSubjectOriginalName) + '/rename',
+        {
+          method: http.RequestMethod.POST,
+          header: { 'Content-Type': 'application/x-www-form-urlencoded', 'Authorization': 'Bearer ' + token },
+          extraData: body
+        }
+      );
+      let result: Record<string, Object> = JSON.parse(response.result as string) as Record<string, Object>;
+      httpRequest.destroy();
+      if (result.success) {
+        this.showEditSubjectModal = false;
+        await this.refreshTasksOnly();
+      } else {
+        AlertDialog.show({ message: (result.error as string) || '修改失败' });
+      }
+    } catch (err) {
+      console.error('[Tasks] submitEditSubject error:', JSON.stringify(err));
+      AlertDialog.show({ message: '网络错误' });
+    }
+  }
+
+  deleteSubject(subject: string): void {
+    AlertDialog.show({
+      title: '确认删除',
+      message: `确定要删除科目【${subject}】吗？`,
+      autoCancel: false,
+      alignment: DialogAlignment.Center,
+      buttons: [
+        {
+          value: '取消',
+          fontColor: currentTheme.textSecondary,
+          backgroundColor: currentTheme.glassMedium,
+          action: () => {}
+        },
+        {
+          value: '删除',
+          fontColor: '#FFFFFF',
+          backgroundColor: '#FF3B30',
+          action: async () => {
+            try {
+              let token = await this.getToken();
+              let httpRequest = http.createHttp();
+              let response = await httpRequest.request(
+                BASE_URL + '/api/subject/' + encodeURIComponent(subject) + '/delete?day_type=' + this.currentDayType,
+                {
+                  method: http.RequestMethod.POST,
+                  header: { 'Authorization': 'Bearer ' + token }
+                }
+              );
+              let result: Record<string, Object> = JSON.parse(response.result as string) as Record<string, Object>;
+              httpRequest.destroy();
+
+              if (result.success) {
+                this.allSubjects = this.allSubjects.filter(s => s.name !== subject);
+                this.filterTasksByDayType();
+                if (this.currentSubject === subject) {
+                  this.currentSubject = '全部';
+                }
+              } else {
+                AlertDialog.show({ message: (result.error as string) || '删除失败' });
+              }
+            } catch (err) {
+              console.error('[Tasks] deleteSubject error:', JSON.stringify(err));
+            }
+          }
+        }
+      ]
+    });
+  }
+
+  // ==================== 任务 CRUD ====================
+  showAddTaskModal(): void {
+    this.addSubject = this.currentSubject;
+    this.addTaskName = '';
+    this.addMinutes = 20;
+    this.addDayType = this.currentDayType === 'all' ? 'daily' : this.currentDayType;
+    this.showAddTaskDialog = true;
+  }
+
+  async submitAddTask(): Promise<void> {
+    let subject: string = this.addSubject.trim();
+    if (!subject) {
+      AlertDialog.show({ message: '科目不能为空' });
+      return;
+    }
+    if (!this.addTaskName.trim()) {
+      AlertDialog.show({ message: '请输入任务名称' });
+      return;
+    }
+    try {
+      let token: string = await this.getToken();
+      let body: string =
+        'subject=' + encodeURIComponent(subject) +
+          '&task_name=' + encodeURIComponent(this.addTaskName.trim()) +
+          '&target_minutes=' + this.addMinutes +
+          '&icon=' + this.getSubjectIcon(subject).replace('.png', '') +
+          '&day_type=' + this.currentDayType;
+      let httpRequest = http.createHttp();
+      let response = await httpRequest.request(BASE_URL + '/api/task', {
+        method: http.RequestMethod.POST,
+        header: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Authorization': 'Bearer ' + token
+        },
+        extraData: body
+      });
+      let result: Record<string, Object> = JSON.parse(response.result as string) as Record<string, Object>;
+      httpRequest.destroy();
+      if (result.success) {
+        await this.refreshTasksOnly();
+      } else {
+        AlertDialog.show({ message: (result.error as string) || '添加失败' });
+      }
+    } catch (err) {
+      console.error('[Tasks] submitAddTask error:', JSON.stringify(err));
+      AlertDialog.show({ message: '网络错误' });
+    }
+  }
+
+  openEditTask(task: TaskViewData): void {
+    this.editTaskId = task.id;
+    this.editTaskName = task.name;
+    this.editTaskMinutes = task.time;
+    this.showEditTaskModal = true;
+  }
+
+  async submitEditTask(): Promise<void> {
+    if (!this.editTaskName.trim()) {
+      AlertDialog.show({ message: '任务名称不能为空' });
+      return;
+    }
+    try {
+      let token = await this.getToken();
+      let body = `task_name=${encodeURIComponent(this.editTaskName.trim())}&target_minutes=${this.editTaskMinutes}`;
+      let httpRequest = http.createHttp();
+      await httpRequest.request(BASE_URL + '/api/task/' + this.editTaskId + '/update', {
+        method: http.RequestMethod.POST,
+        header: { 'Content-Type': 'application/x-www-form-urlencoded', 'Authorization': 'Bearer ' + token },
+        extraData: body
+      });
+      httpRequest.destroy();
+      this.showEditTaskModal = false;
+      await this.refreshTasksOnly();
+    } catch (err) {
+      console.error('[Tasks] submitEditTask error:', JSON.stringify(err));
+      AlertDialog.show({ message: '网络错误' });
+    }
+  }
+
+  deleteTask(taskId: number, taskName: string): void {
+    AlertDialog.show({
+      title: '确认删除',
+      message: `确定要删除任务【${taskName}】吗？`,
+      autoCancel: false,
+      alignment: DialogAlignment.Center,
+      buttons: [
+        {
+          value: '取消',
+          fontColor: currentTheme.textSecondary,
+          backgroundColor: currentTheme.glassMedium,
+          action: () => {}
+        },
+        {
+          value: '删除',
+          fontColor: '#FFFFFF',
+          backgroundColor: '#FF3B30',
+          action: async () => {
+            try {
+              let token = await this.getToken();
+              let httpRequest = http.createHttp();
+              await httpRequest.request(BASE_URL + '/api/task/' + taskId + '/delete', {
+                method: http.RequestMethod.POST,
+                header: { 'Authorization': 'Bearer ' + token }
+              });
+              httpRequest.destroy();
+              await this.refreshTasksOnly();
+            } catch (err) {
+              console.error('[Tasks] deleteTask error:', JSON.stringify(err));
+            }
+          }
+        }
+      ]
+    });
+  }
+
+  // ==================== 报告生成与分享 ====================
+  async generateAndPrepareReport(): Promise<void> {
+    try {
+      const token: string = await this.getToken();
+      const httpRequest = http.createHttp();
+      const res = await httpRequest.request(BASE_URL + '/api/generate-report', {
+        method: http.RequestMethod.GET,
+        header: { 'Authorization': 'Bearer ' + token }
+      });
+      const result: Record<string, Object> = JSON.parse(res.result as string) as Record<string, Object>;
+      httpRequest.destroy();
+
+      if (result.code === 200) {
+        const data: Record<string, Object> = result.data as Record<string, Object>;
+        const reportUrl: string = (data.url as string) || '';
+        const cachedPath: string = await this.downloadReportToCache(reportUrl);
+        this.reportFilePath = cachedPath;
+        this.reportImagePath = 'file://' + cachedPath;
+      }
+    } catch (err) {
+      console.error('[Tasks] generateReport error:', JSON.stringify(err));
+    }
+  }
+
+  async downloadReportToCache(url: string): Promise<string> {
+    const fileName: string = 'report_' + Date.now() + '.png';
+    const cacheDir: string = getContext().cacheDir;
+    const targetPath: string = cacheDir + '/' + fileName;
+
+    const token: string = await this.getToken();
+    const httpRequest = http.createHttp();
+    const res = await httpRequest.request(BASE_URL + url, {
+      method: http.RequestMethod.GET,
+      header: { 'Authorization': 'Bearer ' + token },
+      expectDataType: http.HttpDataType.ARRAY_BUFFER
+    });
+    const fileData: ArrayBuffer = res.result as ArrayBuffer;
+    httpRequest.destroy();
+
+    let file: fileIo.File | null = null;
+    try {
+      file = fileIo.openSync(targetPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
+      fileIo.writeSync(file.fd, fileData);
+    } catch (err) {
+      console.error('[Tasks] downloadReportToCache write error:', JSON.stringify(err));
+      return '';
+    } finally {
+      if (file) {
+        try { fileIo.closeSync(file.fd); } catch (e) {}
+      }
+    }
+    return targetPath;
+  }
+
+  async shareReport(): Promise<void> {
+    try {
+      const uri: string = fileUri.getUriFromPath(this.reportFilePath);
+      const utdTypeId: string = utd.getUniformDataTypeByFilenameExtension('.png', utd.UniformDataType.IMAGE);
+      const shareData = new systemShare.SharedData({
+        utd: utdTypeId, uri: uri, title: '喵喵伴学',
+        description: '我今天的学习任务全部完成啦！'
+      });
+      const controller = new systemShare.ShareController(shareData);
+      controller.on('dismiss', () => { this.logShare(); });
+      const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      await controller.show(context, { selectionMode: systemShare.SelectionMode.SINGLE });
+    } catch (err) {
+      console.error('[Tasks] 分享报告失败:', JSON.stringify(err));
+    }
+  }
+
+  async logShare(): Promise<void> {
+    try {
+      const token: string = await this.getToken();
+      const httpRequest = http.createHttp();
+      const res = await httpRequest.request(BASE_URL + '/api/log-share', {
+        method: http.RequestMethod.POST,
+        header: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+        extraData: JSON.stringify({ share_type: 'report' })
+      });
+      const result: Record<string, Object> = JSON.parse(res.result as string) as Record<string, Object>;
+      httpRequest.destroy();
+      if (result.code === 200) {
+        const data: Record<string, Object> = result.data as Record<string, Object>;
+        const isNew: boolean = (data.is_new as boolean) || false;
+        if (isNew) {
+          promptAction.showToast({ message: '分享成功！今天第一次分享已记录', duration: 2000 });
+          badgeChecker.check();
+        } else {
+          promptAction.showToast({ message: '今日已分享，请明天再来吧', duration: 2000 });
+        }
+      }
+    } catch (err) {
+      console.error('[Tasks] logShare error:', JSON.stringify(err));
+    }
+  }
+
+  // ==================== Builders ====================
+  @Builder dragItemBuilder(subj: SubjectData) {
+    Text(subj.name)
+      .fontSize(15).fontWeight(FontWeight.Medium).fontColor(currentTheme.textPrimary)
+      .backgroundColor(currentTheme.surfaceFloating).borderRadius(14)
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+      .shadow({ radius: currentTheme.shadowRadiusLarge, color: currentTheme.shadowMedium, offsetY: 6 })
+      .border({ width: 1, color: currentTheme.primary })
+      .scale({ x: 1.08, y: 1.08 })
+  }
+
+  @Builder SwipeBuilder(task: TaskViewData) {
+    Row() {
+      Button('编辑').fontSize(11).fontColor("#FFFFFF").backgroundColor('#58B75C')
+        .borderRadius(10).padding({ left: 14, right: 14, top: 3, bottom: 3 })
+        .onClick(() => { this.openEditTask(task); }).margin({ right: 5 })
+      Button('删除').fontSize(11).fontColor("#FFFFFF").backgroundColor('#FF3B30')
+        .borderRadius(10).padding({ left: 14, right: 14, top: 3, bottom: 3 })
+        .onClick(() => { this.deleteTask(task.id, task.name); })
+    }.height('100%')
+  }
+
+  @Builder CalendarSheetBuilder() {
+    CalendarModal({ show: $showCalendarModal, allTasks: this.allTasks })
+  }
+
+  // ==================== Build ====================
+  build() {
+    Stack() {
+      Column({ space: 12 }) {
+        if (this.isLoading && !this.showModePicker) {
+          Column() {
+            LoadingProgress().width(48).height(48).color(currentTheme.primary)
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+        } else if (!this.showModePicker) {
+          // ====== 标题栏 ======
+          Row() {
+            Text('任务').fontSize(26).fontWeight(FontWeight.Bold).fontColor(currentTheme.textPrimary)
+            if (this.studyMode) {
+              Row({ space: 4 }) {
+                Text(this.studyMode === 'daily' ? '📅' : '🏖').fontSize(11)
+                Text(this.studyMode === 'daily' ? '日常' : '假期').fontSize(10).fontColor('#FFF')
+              }
+              .padding({ left: 6, right: 8, top: 2, bottom: 2 })
+              .backgroundColor(currentTheme.primaryActive).borderRadius(8).margin({ left: 8 })
+            }
+            Blank()
+            Image($rawfile('3_tasks/add.svg')).width(20).height(20).objectFit(ImageFit.Contain)
+              .fillColor(currentTheme.textPrimary).margin({ right: 24 })
+              .onClick(() => { this.showAddSubjectModal(); })
+            Image($rawfile('3_tasks/calendar.svg')).width(20).height(20).objectFit(ImageFit.Contain)
+              .fillColor(currentTheme.textPrimary)
+              .onClick(() => { this.showCalendarModal = true; })
+          }
+          .width('92%').height('auto').padding(16).backgroundColor(Color.Transparent).borderRadius(currentTheme.radiusLarge)
+
+          // ====== 任务概览卡片 ======
+          Stack() {
+            Image($rawfile('3_tasks/tasks_bg.png')).width('100%').objectFit(ImageFit.Cover).borderRadius(currentTheme.radiusLarge)
+            Column() {
+              Text('今天准备学什么呢？').fontSize(20).fontColor('#333333').margin({ left: 24, top: 36 })
+              Row() {
+                Text('小猫已经帮你整理好啦~').fontSize(13).fontColor('#666666').opacity(0.85)
+                Image($rawfile('3_tasks/paw.png')).width(16).height(16).objectFit(ImageFit.Contain).margin({ left: 6 })
+              }.margin({ left: 24, top: 8 }).alignItems(VerticalAlign.Center)
+
+              Blank().height(16)
+              Row() {
+                Column() {
+                  Row() {
+                    Image($rawfile('3_tasks/task.png')).width(16).height(16).objectFit(ImageFit.Contain).margin({ right: 4 })
+                    Text(this.totalTaskCount.toString()).fontSize(11).fontColor(currentTheme.textPrimary)
+                  }.alignItems(VerticalAlign.Center)
+                  Text('个任务').fontSize(11).fontColor(currentTheme.textSecondary).margin({ top: 6 })
+                }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+                Column() {
+                  Row() {
+                    Image($rawfile('3_tasks/clock.png')).width(16).height(16).objectFit(ImageFit.Contain).margin({ right: 4 })
+                    Text(this.getFormattedTotalMinutes()).fontSize(11).fontColor(currentTheme.textPrimary)
+                  }.alignItems(VerticalAlign.Center)
+                  Text('预计时长').fontSize(11).fontColor(currentTheme.textSecondary).margin({ top: 6 })
+                }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+                Column() {
+                  Row() {
+                    Image($rawfile('3_tasks/finish.png')).width(16).height(16).objectFit(ImageFit.Contain).margin({ right: 4 })
+                    Text(this.totalCompletedCount.toString()).fontSize(11).fontColor(currentTheme.textPrimary)
+                  }.alignItems(VerticalAlign.Center)
+                  Text('个已完成').fontSize(11).fontColor(currentTheme.textSecondary).margin({ top: 6 })
+                }.layoutWeight(1).alignItems(HorizontalAlign.Center)
+              }
+              .width(200).height(60).padding(4).backgroundColor(currentTheme.glassMedium).borderRadius(12).margin({ left: 16, right: 16 })
+            }.width('100%').height('100%').justifyContent(FlexAlign.Start).alignItems(HorizontalAlign.Start)
+          }.width('92%').height(180).borderRadius(currentTheme.radiusLarge).margin({ top: -12 })
+
+          // ====== 科目导航 ======
+          Row() {
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(this.subjectList, (subject: string) => {
+                  Text(subject).fontSize(13)
+                    .fontColor(this.currentSubject === subject ? '#000000' : currentTheme.textSecondary)
+                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                    .backgroundColor(this.currentSubject === subject ? currentTheme.primary : Color.Transparent)
+                    .borderRadius(14)
+                    .onClick(() => { this.currentSubject = subject; })
+                })
+              }.padding({ left: 4, right: 4 })
+            }
+            .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+            .layoutWeight(1).align(Alignment.Start).height(28).alignSelf(ItemAlign.Center)
+
+            Divider().vertical(true).height(20).strokeWidth(1).color(currentTheme.divider).margin({ left: 8, right: 8 })
+
+            Row() {
+              Image($rawfile('3_tasks/edit.svg')).width(12).objectFit(ImageFit.Contain)
+                .margin({ right: 3 }).fillColor(currentTheme.textPrimary)
+              Text('编辑').fontSize(12).fontColor(currentTheme.textSecondary)
+            }
+            .padding({ left: 8, right: 10, top: 4, bottom: 4 })
+            .onClick(() => { this.showSubjectManagePanel = true; })
+          }
+          .width('92%').height(44).padding({ left: 12, right: 12 })
+          .backgroundColor(Color.Transparent).borderRadius(currentTheme.radiusLarge)
+          .alignItems(VerticalAlign.Center).alignSelf(ItemAlign.Center)
+
+          // ====== 任务列表 ======
+          Scroll() {
+            Column({ space: 12 }) {
+              // 未开始任务
+              Column() {
+                List() {
+                  ForEach(this.uncompletedTasks[this.currentSubject] || [], (task: TaskViewData) => {
+                    ListItem() {
+                      Row() {
+                        Image($rawfile(`3_tasks/subjects/${this.getSubjectIcon(task.subject)}`))
+                          .width(30).objectFit(ImageFit.Contain).margin({ right: 10 })
+                        Column() {
+                          Text(task.name).fontSize(14).fontWeight(500).fontColor(currentTheme.textPrimary)
+                          Text(`预计 ${task.time} 分钟`).fontSize(11).fontColor(currentTheme.textSecondary).margin({ top: 2 })
+                        }.layoutWeight(1).alignItems(HorizontalAlign.Start).padding({ left: 4 })
+
+                        Button('开始').fontSize(11)
+                          .fontColor(getTextOnBg(currentTheme.isDark, currentTheme.textPrimary))
+                          .backgroundColor(currentTheme.primary).borderRadius(10)
+                          .padding({ left: 14, right: 14, top: 3, bottom: 3 })
+                          .onClick(() => {
+                            router.pushUrl({
+                              url: 'pages/StudyPage',
+                              params: {
+                                task_id: task.id, subject: task.subject,
+                                task_name: task.name, target_minutes: task.time
+                              }
+                            }).catch((err: Error) => {
+                              console.error('[Tasks] pushUrl failed:', JSON.stringify(err));
+                            });
+                          })
+                      }
+                      .width('100%').padding({ left: 10, right: 10, top: 10, bottom: 10 })
+                      .backgroundColor(currentTheme.glassMedium).borderRadius(12).alignItems(VerticalAlign.Center)
+                    }.swipeAction({ end: this.SwipeBuilder(task) }).margin({ bottom: 8 })
+                  })
+
+                  if (this.currentSubject !== '全部' && this.uncompletedTasks[this.currentSubject] &&
+                    this.uncompletedTasks[this.currentSubject].length > 0) {
+                    ListItem() {
+                      Button('＋ 继续添加新任务').fontSize(14).fontWeight(500)
+                        .fontColor(currentTheme.primaryActive).backgroundColor(currentTheme.glassLight)
+                        .borderRadius(10).padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                        .onClick(() => { this.showAddTaskModal(); })
+                    }.width('100%').padding({ top: 4, bottom: 4 })
+                  }
+
+                  if (!this.uncompletedTasks[this.currentSubject] ||
+                    this.uncompletedTasks[this.currentSubject].length === 0) {
+                    ListItem() {
+                      Button('＋ 请添加新任务').fontSize(16).fontWeight(500)
+                        .fontColor(currentTheme.primaryActive).backgroundColor(currentTheme.glassLight)
+                        .borderRadius(12).padding({ left: 20, right: 20, top: 10, bottom: 10 })
+                        .onClick(() => {
+                          if (this.currentSubject === '全部') {
+                            promptAction.showToast({ message: '请先选择一个科目' });
+                          } else {
+                            this.addSubject = this.currentSubject;
+                            this.showAddTaskModal();
+                          }
+                        })
+                    }.width('100%').padding(16)
+                  }
+                }.width('100%').height('auto').scrollBar(BarState.Off)
+              }
+              .width('92%').height('auto').padding(14)
+              .backgroundColor(currentTheme.glassMedium).borderRadius(currentTheme.radiusLarge)
+              .shadow(SHADOW.card).alignSelf(ItemAlign.Center)
+
+              // 已完成统计
+              Row() {
+                Text('已完成').fontSize(14).fontColor(currentTheme.textPrimary)
+                Text(this.getCompletedCount().toString()).fontSize(22).fontWeight(FontWeight.Bold)
+                  .fontColor(currentTheme.primary).margin({ left: 6, right: 6 })
+                Text('个任务').fontSize(14).fontColor(currentTheme.textPrimary)
+              }.width('92%').padding({ left: 16, top: 8, bottom: 8 })
+              .backgroundColor(Color.Transparent).justifyContent(FlexAlign.Center).alignSelf(ItemAlign.Center)
+
+              // 已完成任务
+              Column() {
+                List() {
+                  ForEach(this.completedTasks[this.currentSubject] || [], (task: TaskViewData) => {
+                    ListItem() {
+                      Row() {
+                        Image($rawfile(`3_tasks/subjects/${this.getSubjectIcon(task.subject)}`))
+                          .width(30).objectFit(ImageFit.Contain).margin({ right: 10 })
+                        Column() {
+                          Text(task.name).fontSize(14).fontWeight(500).fontColor(currentTheme.textPrimary)
+                          Text(`已完成 · ${task.time} 分钟`).fontSize(11).fontColor(currentTheme.textSecondary).margin({ top: 2 })
+                        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                      }.width('100%').padding({ left: 10, right: 10, top: 10, bottom: 10 })
+                      .backgroundColor(currentTheme.glassMedium).borderRadius(12).alignItems(VerticalAlign.Center)
+                    }.swipeAction({ end: this.SwipeBuilder(task) }).margin({ bottom: 8 })
+                  })
+                  if (!this.completedTasks[this.currentSubject] || this.completedTasks[this.currentSubject].length === 0) {
+                    ListItem() {
+                      Text('暂无已完成任务').fontSize(13).fontColor(currentTheme.textSecondary)
+                        .width('100%').textAlign(TextAlign.Center).padding(20)
+                    }
+                  }
+                }.width('100%').height('auto').scrollBar(BarState.Off)
+              }
+              .width('92%').height('auto').padding(14)
+              .backgroundColor(currentTheme.glassMedium).borderRadius(currentTheme.radiusLarge)
+              .shadow(SHADOW.card).alignSelf(ItemAlign.Center)
+
+              // 失败统计
+              Row() {
+                Text('失败').fontSize(14).fontColor(currentTheme.textPrimary)
+                Text(this.getFailedCount().toString()).fontSize(22).fontWeight(FontWeight.Bold)
+                  .fontColor(currentTheme.danger).margin({ left: 6, right: 6 })
+                Text('个任务').fontSize(14).fontColor(currentTheme.textPrimary)
+              }.width('92%').padding({ left: 16, top: 8, bottom: 8 })
+              .backgroundColor(Color.Transparent).justifyContent(FlexAlign.Center).alignSelf(ItemAlign.Center)
+
+              // 失败任务
+              Column() {
+                List() {
+                  ForEach(this.failedTasks[this.currentSubject] || [], (task: TaskViewData) => {
+                    ListItem() {
+                      Row() {
+                        Image($rawfile(`3_tasks/subjects/${this.getSubjectIcon(task.subject)}`))
+                          .width(30).objectFit(ImageFit.Contain).margin({ right: 10 })
+                        Column() {
+                          Text(task.name).fontSize(14).fontWeight(500).fontColor(currentTheme.danger)
+                          Text(`未完成 · ${task.time} 分钟`).fontSize(11).fontColor(currentTheme.textSecondary).margin({ top: 2 })
+                        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                      }.width('100%').padding({ left: 10, right: 10, top: 10, bottom: 10 })
+                      .backgroundColor(currentTheme.glassMedium).borderRadius(12).alignItems(VerticalAlign.Center)
+                    }.margin({ bottom: 8 })
+                  })
+                  if (!this.failedTasks[this.currentSubject] || this.failedTasks[this.currentSubject].length === 0) {
+                    ListItem() {
+                      Text('暂无失败任务').fontSize(13).fontColor(currentTheme.textSecondary)
+                        .width('100%').textAlign(TextAlign.Center).padding(20)
+                    }
+                  }
+                }.width('100%').height('auto').scrollBar(BarState.Off)
+              }
+              .width('92%').height('auto').padding(14)
+              .backgroundColor(currentTheme.glassMedium).borderRadius(currentTheme.radiusLarge)
+              .shadow(SHADOW.card).alignSelf(ItemAlign.Center)
+
+              Row().width('100%').height(20)
+            }.width('100%')
+          }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
+        }
+      }
+      .width('100%').height('100%')
+      .linearGradient({ direction: GradientDirection.Top, colors: getHomeGradient() })
+      .padding({ top: 20 })
+
+      // ====== 覆盖层 ======
+      ConfettiOverlay({ show: this.showConfetti })
+
+      // 任务完成分享弹窗
+      if (this.showReportShareModal) {
+        Column() {
+          Column() {
+            if (this.reportImagePath !== '') {
+              Image(this.reportImagePath).width('100%').objectFit(ImageFit.Contain).borderRadius(12).margin({ bottom: 16 })
+            } else {
+              LoadingProgress().width(40).height(40).color(currentTheme.primary)
+            }
+            Row({ space: 12 }) {
+              Button('返回任务').layoutWeight(1).height(44).backgroundColor(currentTheme.bgCircle)
+                .fontColor(currentTheme.textSecondary).borderRadius(12)
+                .onClick(() => { this.showReportShareModal = false; })
+              Button('📤 分享报告').layoutWeight(1).height(44).backgroundColor(currentTheme.primaryActive)
+                .fontColor('#FFFFFF').borderRadius(12).enabled(this.reportImagePath !== '')
+                .onClick(() => { this.shareReport(); })
+            }.width('100%')
+          }.width('86%').padding(22)
+        }
+        .width('100%').height('100%').justifyContent(FlexAlign.Center)
+        .backgroundColor('rgba(0,0,0,0.3)').backdropBlur(12)
+        .position({ x: 0, y: 0 }).zIndex(400)
+      }
+
+      // 模式选择弹窗
+      if (this.showModePicker) {
+        Column() {
+          Column() {
+            Text('选择今天的学习模式').fontSize(20).fontWeight(700).fontColor(currentTheme.textPrimary).margin({ bottom: 8 })
+            Text('选择后今天将无法更改').fontSize(13).fontColor(currentTheme.textSecondary).margin({ bottom: 20 })
+            Row({ space: 12 }) {
+              Column({ space: 10 }) {
+                Text('📅').fontSize(40)
+                Text('日常模式').fontSize(16).fontWeight(600).fontColor(currentTheme.textPrimary)
+                Text('按照每日计划学习').fontSize(12).fontColor(currentTheme.textSecondary)
+              }.layoutWeight(1).padding(16).backgroundColor(currentTheme.glassLight).borderRadius(currentTheme.radiusLarge)
+              .onClick(() => {
+                AlertDialog.show({
+                  title: '确认切换学习模式',
+                  message: '切换后将锁定为日常模式，今天无法再次更改。确定切换吗？',
+                  autoCancel: true, alignment: DialogAlignment.Center,
+                  buttons: [
+                    { value: '取消', fontColor: currentTheme.textSecondary, action: () => {} },
+                    { value: '确定切换', fontColor: currentTheme.primaryActive, action: () => { this.setStudyMode('daily'); } }
+                  ]
+                });
+              })
+              Column({ space: 10 }) {
+                Text('🏖').fontSize(40)
+                Text('假期模式').fontSize(16).fontWeight(600).fontColor(currentTheme.textPrimary)
+                Text('充分利用假期时间').fontSize(12).fontColor(currentTheme.textSecondary)
+              }.layoutWeight(1).padding(16).backgroundColor(currentTheme.glassLight).borderRadius(currentTheme.radiusLarge)
+              .onClick(() => {
+                AlertDialog.show({
+                  title: '确认切换学习模式',
+                  message: '切换后将锁定为假期模式，今天无法再次更改。确定切换吗？',
+                  autoCancel: true, alignment: DialogAlignment.Center,
+                  buttons: [
+                    { value: '取消', fontColor: currentTheme.textSecondary, action: () => {} },
+                    { value: '确定切换', fontColor: currentTheme.primaryActive, action: () => { this.setStudyMode('holiday'); } }
+                  ]
+                });
+              })
+            }.width('100%')
+          }.width('86%').padding(22).backgroundColor(currentTheme.surfaceFloating).borderRadius(currentTheme.radiusLarge)
+        }
+        .width('100%').height('100%').justifyContent(FlexAlign.Center)
+        .backgroundColor(currentTheme.shadowStrong).position({ x: 0, y: 0 }).zIndex(300)
+      }
+
+      // 添加科目弹窗
+      if (this.showAddSubjectDialog) {
+        Column() {
+          Column() {
+            Text('请添加一个新科目').fontSize(18).fontWeight(700).fontColor(currentTheme.textPrimary).margin({ bottom: 24 })
+            Scroll() {
+              Grid() {
+                ForEach(this.presetSubjects, (subject: SubjectPreset) => {
+                  GridItem() {
+                    Column({ space: 6 }) {
+                      Image($rawfile('3_tasks/subjects/' + subject.icon)).width(36).height(36).objectFit(ImageFit.Contain)
+                      Text(subject.name).fontSize(12).fontWeight(500)
+                        .fontColor(this.addSubject === subject.name ? currentTheme.textInverse : currentTheme.textSecondary)
+                    }
+                    .padding({ top: 10, bottom: 10 })
+                    .backgroundColor(this.addSubject === subject.name ? currentTheme.primaryActive : currentTheme.glassMedium)
+                    .borderRadius(12).width('100%').alignItems(HorizontalAlign.Center)
+                  }
+                  .onClick(() => {
+                    if (subject.name === '自定义') {
+                      this.addSubject = '';
+                      this.showSubjectInput = true;
+                    } else {
+                      this.addSubject = subject.name;
+                      this.showSubjectInput = false;
+                    }
+                  })
+                })
+              }.columnsTemplate('1fr 1fr 1fr 1fr').columnsGap(10).rowsGap(10).width('100%')
+            }.scrollBar(BarState.Off).height(280)
+
+            if (this.showSubjectInput) {
+              TextInput({ placeholder: '输入自定义科目名称', text: this.addSubject })
+                .fontColor(currentTheme.textPrimary).placeholderColor(currentTheme.textTertiary)
+                .onChange((value: string) => { this.addSubject = value; })
+                .height(40).width('100%').margin({ top: 12 })
+                .backgroundColor(currentTheme.bgCircle).borderRadius(8)
+            }
+
+            Row() {
+              Button('取消').fontColor(currentTheme.textSecondary).backgroundColor(currentTheme.bgCircle)
+                .layoutWeight(1).height(46)
+                .onClick(() => { this.showAddSubjectDialog = false; this.showSubjectInput = false; })
+              Button('确定').fontColor('#FFFFFF').backgroundColor(currentTheme.primaryActive)
+                .layoutWeight(1).height(46).margin({ left: 12 })
+                .onClick(() => { this.submitAddSubject(); })
+            }.width('100%').margin({ top: 12 })
+          }.width('85%').padding(24).backgroundColor(currentTheme.surfaceFloating).borderRadius(24)
+        }
+        .width('100%').height('100%').justifyContent(FlexAlign.Center)
+        .backgroundColor(currentTheme.shadowStrong)
+        .onClick(() => { this.showAddSubjectDialog = false; this.showSubjectInput = false; })
+      }
+
+      // 添加任务弹窗
+      if (this.showAddTaskDialog) {
+        Column() {
+          Column() {
+            Row({ space: 8 }) {
+              Image($rawfile('3_tasks/subjects/' + this.getSubjectIcon(this.currentSubject)))
+                .width(28).height(28).objectFit(ImageFit.Contain)
+              Text(this.currentSubject)
+                .fontSize(22).fontWeight(700)
+                .fontColor(currentTheme.textPrimary)
+            }
+            .width('100%').justifyContent(FlexAlign.Center).margin({ bottom: 20 })
+
+            TextInput({ placeholder: '任务名称', text: this.addTaskName })
+              .fontColor(currentTheme.textPrimary).placeholderColor(currentTheme.textTertiary)
+              .onChange((v: string) => { this.addTaskName = v; })
+              .height(40).width('100%').margin({ bottom: 16 })
+              .backgroundColor(currentTheme.bgCircle).borderRadius(8)
+
+            Row() {
+              Text('预计时长').fontSize(14).fontColor(currentTheme.textSecondary)
+              Blank()
+              NumberStepper({ value: $addMinutes, min: 1, max: 120, unit: '分钟' })
+            }.width('100%').justifyContent(FlexAlign.SpaceBetween).margin({ bottom: 20 })
+
+            Row() {
+              Button('取消')
+                .fontColor(currentTheme.textSecondary).backgroundColor(currentTheme.bgCircle)
+                .layoutWeight(1).height(46)
+                .onClick(() => { this.showAddTaskDialog = false; })
+              Button('添加')
+                .fontColor('#FFFFFF').backgroundColor(currentTheme.primaryActive)
+                .layoutWeight(1).height(46).margin({ left: 12 })
+                .onClick(() => {
+                  this.submitAddTask();
+                  this.showAddTaskDialog = false;
+                })
+            }.width('100%')
+          }
+          .width('85%').padding(24)
+          .backgroundColor(currentTheme.surfaceFloating).borderRadius(24)
+        }
+        .width('100%').height('100%')
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(currentTheme.shadowStrong)
+        .onClick(() => { this.showAddTaskDialog = false; })
+      }
+
+      // 编辑任务弹窗
+      if (this.showEditTaskModal) {
+        Column() {
+          Column() {
+            Text('修改任务').fontSize(18).fontWeight(700).fontColor(currentTheme.textPrimary).margin({ bottom: 16 })
+            TextInput({ placeholder: '任务名称', text: this.editTaskName })
+              .fontColor(currentTheme.textPrimary).placeholderColor(currentTheme.textTertiary)
+              .onChange((value: string) => { this.editTaskName = value; })
+              .width('100%').margin({ bottom: 12 }).backgroundColor(currentTheme.bgCircle).borderRadius(8)
+            Row() {
+              Text('预计时长').fontSize(14).fontColor(currentTheme.textSecondary)
+              Blank()
+              NumberStepper({ value: $editTaskMinutes, min: 1, max: 120, unit: '分钟' })
+            }.width('100%').justifyContent(FlexAlign.SpaceBetween).margin({ bottom: 20 })
+            Row() {
+              Button('取消').fontColor(currentTheme.textSecondary).backgroundColor(currentTheme.bgCircle)
+                .layoutWeight(1).height(46).onClick(() => { this.showEditTaskModal = false; })
+              Button('保存').fontColor('#FFFFFF').backgroundColor(currentTheme.primaryActive)
+                .layoutWeight(1).height(46).margin({ left: 12 }).onClick(() => { this.submitEditTask(); })
+            }.width('100%')
+          }.width('85%').padding(24).backgroundColor(currentTheme.surfaceFloating).borderRadius(24)
+          .shadow({ radius: 20, color: currentTheme.shadowSoft })
+        }
+        .width('100%').height('100%').justifyContent(FlexAlign.Center)
+        .backgroundColor(currentTheme.shadowStrong)
+        .onClick(() => { this.showEditTaskModal = false; })
+      }
+
+      // 编辑科目弹窗
+      if (this.showEditSubjectModal) {
+        Column() {
+          Column() {
+            Text('修改科目名称').fontSize(18).fontWeight(700).fontColor(currentTheme.textPrimary).margin({ bottom: 16 })
+            TextInput({ text: this.editSubjectNewName })
+              .fontColor(currentTheme.textPrimary).placeholderColor(currentTheme.textTertiary)
+              .onChange((value: string) => { this.editSubjectNewName = value; })
+              .width('100%').margin({ bottom: 20 }).backgroundColor(currentTheme.bgCircle).borderRadius(8)
+            Row() {
+              Button('取消').fontColor(currentTheme.textSecondary).backgroundColor(currentTheme.bgCircle)
+                .layoutWeight(1).height(46).onClick(() => { this.showEditSubjectModal = false; })
+              Button('保存').fontColor('#FFFFFF').backgroundColor(currentTheme.primaryActive)
+                .layoutWeight(1).height(46).margin({ left: 12 }).onClick(() => { this.submitEditSubject(); })
+            }.width('100%')
+          }.width('85%').padding(24).backgroundColor(currentTheme.surfaceFloating).borderRadius(24)
+          .shadow({ radius: 20, color: currentTheme.shadowSoft })
+        }
+        .width('100%').height('100%').justifyContent(FlexAlign.Center).zIndex(300)
+        .backgroundColor(currentTheme.shadowStrong)
+        .onClick(() => { this.showEditSubjectModal = false; })
+      }
+
+      // Pro 推广弹窗
+      if (this.showProAdModal) {
+        Column() {
+          Column() {
+            Image($rawfile('14_propage/pro_ad_tasks.png')).width('100%').objectFit(ImageFit.Contain)
+              .borderRadius(16).margin({ bottom: 16 })
+            Row() {
+              Toggle({ type: ToggleType.Checkbox, isOn: this.noRemindToday }).width(20).height(20)
+                .onChange((value: boolean) => { this.noRemindToday = value; })
+              Text('今日不再提醒').fontSize(12).fontColor(currentTheme.textSecondary).margin({ left: 6 })
+            }.width('100%').margin({ bottom: 16 })
+            Row({ space: 12 }) {
+              Button('取消').layoutWeight(1).height(44).backgroundColor(currentTheme.bgCircle)
+                .fontColor(currentTheme.textSecondary).borderRadius(12)
+                .onClick(async () => {
+                  if (this.noRemindToday) {
+                    const today = new Date();
+                    const dateStr = `${today.getFullYear()}-${(today.getMonth() + 1).toString().padStart(2, '0')}-${today.getDate().toString().padStart(2, '0')}`;
+                    const userId = await this.getUserId();
+                    try {
+                      const prefs = await preferences.getPreferences(getContext(), 'pro_ad_remind_' + userId);
+                      await prefs.put(dateStr, true);
+                      await prefs.flush();
+                    } catch (e) {
+                      console.error('[Tasks] pro_ad_remind save error:', JSON.stringify(e));
+                    }
+                  }
+                  this.showProAdModal = false;
+                  this.noRemindToday = false;
+                })
+              Button('升级 Pro').layoutWeight(1).height(44).backgroundColor(currentTheme.primaryActive)
+                .fontColor('#FFFFFF').borderRadius(12)
+                .onClick(() => {
+                  this.showProAdModal = false;
+                  router.pushUrl({ url: 'pages/ProPage' }).catch((err: Error) => {
+                    console.error('[Tasks] pushUrl ProPage failed:', JSON.stringify(err));
+                  });
+                })
+            }.width('100%')
+          }.width('86%').padding(22).backgroundColor(currentTheme.surfaceFloating).borderRadius(currentTheme.radiusLarge)
+        }
+        .width('100%').height('100%').justifyContent(FlexAlign.Center)
+        .backgroundColor(currentTheme.shadowStrong).position({ x: 0, y: 0 }).zIndex(300)
+      }
+
+      // 科目管理面板
+      // 科目管理面板
+      if (this.showSubjectManagePanel) {
+        Column() {
+          Column() {
+            Text('长按拖动调整科目顺序，单击改名')
+              .fontSize(16).fontWeight(FontWeight.Bold)
+              .fontColor(currentTheme.textPrimary).margin({ bottom: 16 })
+
+            List({ space: 6 }) {
+              ForEach(this.allSubjects, (subj: SubjectData, index: number) => {
+                ListItem() {
+                  Row() {
+                    Text('≡').fontSize(18).fontColor(currentTheme.textSecondary).margin({ right: 10 })
+                    Text(subj.name).fontSize(15).fontWeight(FontWeight.Medium)
+                      .fontColor(currentTheme.textPrimary)
+                    Blank()
+                    Image($rawfile('13_common/close.png'))
+                      .width(24).height(24).objectFit(ImageFit.Contain)
+                      .onClick(() => {
+                        this.deleteSubject(subj.name);
+                      })
+                  }
+                  .width('100%').padding(14)
+                  .backgroundColor(this.dragOverIndex === index ? currentTheme.glassHeavy : currentTheme.glassMedium)
+                  .borderRadius(12)
+                  .border({
+                    width: this.dragOverIndex === index ? 1 : 0,
+                    color: this.dragOverIndex === index ? currentTheme.primary : 'transparent'
+                  })
+                  .shadow({
+                    radius: this.dragOverIndex === index ? currentTheme.shadowRadiusMedium : 0,
+                    color: this.dragOverIndex === index ? currentTheme.shadowMedium : 'transparent'
+                  })
+                  .scale({ x: this.dragStartIndex === index ? 1.03 : 1.0, y: this.dragStartIndex === index ? 1.03 : 1.0 })
+                  .opacity(this.dragStartIndex === index ? 0.6 : 1.0)
+                  .animation({ duration: 200, curve: Curve.EaseInOut })
+                }
+                .draggable(true)
+                .onDragStart(() => {
+                  this.dragStartIndex = index;
+                  this.dragOverIndex = -1;
+                  return this.dragItemBuilder(subj);
+                })
+                .onDragMove(() => { this.dragOverIndex = index; })
+                .onDragEnd(() => {
+                  this.dragStartIndex = -1;
+                  this.dragOverIndex = -1;
+                })
+                .allowDrop(['text/plain'])
+                .onDrop((_event: DragEvent) => { this.handleSubjectDrop(index); })
+              }, (item: SubjectData) => item.name)
+            }.height(320).width('100%')
+
+            Button('完成')
+              .width('100%').height(40).margin({ top: 16 })
+              .backgroundColor(currentTheme.primaryActive)
+              .fontColor('#FFFFFF').borderRadius(12)
+              .onClick(() => {
+                this.saveLocalSubjectOrder();
+                this.syncSubjectOrderToServer();
+                this.filterTasksByDayType();
+                this.showSubjectManagePanel = false;
+              })
+          }
+          .width('80%').padding(20)
+          .backgroundColor(currentTheme.surfaceFloating).borderRadius(20)
+          .shadow({ radius: 24, color: currentTheme.shadowStrong })
+        }
+        .width('100%').height('100%')
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(currentTheme.shadowStrong)
+        .onClick(() => {
+          this.saveLocalSubjectOrder();
+          this.syncSubjectOrderToServer();
+          this.filterTasksByDayType();
+          this.showSubjectManagePanel = false;
+        })
+      }
+    }
+    .width('100%').height('100%')
+    .bindSheet($$this.showCalendarModal, this.CalendarSheetBuilder(), {
+      height: 510, showClose: false, enableOutsideInteractive: false,
+      onDisappear: () => { this.showCalendarModal = false; }
+    })
+  }
+}

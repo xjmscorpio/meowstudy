@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "module description"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "description"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "喵喵伴学"
+    },
+    {
+      "name": "internet_reason",
+      "value": "需要访问网络来连接学习服务器"
+    },
+    {
+      "name": "reminder_reason",
+      "value": "用于设置学习提醒通知"
+    },
+    {
+      "name": "widget_streak_name",
+      "value": "签到打卡"
+    },
+    {
+      "name": "widget_quicktask_name",
+      "value": "快速开始"
+    }
+  ]
+}

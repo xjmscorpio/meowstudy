@@ -1,0 +1,42 @@
+{
+  "forms": [
+    {
+      "name": "streak",
+      "description": "签到打卡",
+      "displayName": "签到打卡",
+      "src": "./ets/widget/pages/WidgetCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": true,
+      "isDynamic": true,
+      "updateEnabled": true,
+      "updateDuration": 1,
+      "defaultDimension": "2*2",
+      "supportDimensions": ["2*2"],
+      "colorMode": "auto",
+      "formConfigAbility": "ability://EntryAbility"
+    },
+    {
+      "name": "quickTask",
+      "description": "快速开始",
+      "displayName": "快速开始",
+      "src": "./ets/widget/pages/WidgetQuickTask.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "isDynamic": true,
+      "updateEnabled": true,
+      "updateDuration": 1,
+      "defaultDimension": "2*2",
+      "supportDimensions": ["2*2"],
+      "colorMode": "auto",
+      "formConfigAbility": "ability://EntryAbility"
+    }
+  ]
+}

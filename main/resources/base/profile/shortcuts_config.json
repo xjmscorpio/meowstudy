@@ -1,0 +1,19 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "quick_start_task",
+      "label": "$string:widget_quicktask_name",
+      "icon": "$media:startIcon",
+      "wants": [
+        {
+          "bundleName": "com.example.meowstudy",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "action": "quick_start"
+          }
+        }
+      ]
+    }
+  ]
+}
